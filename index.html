@@ -5,6 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="color-scheme" content="light dark">
 <meta name="theme-color" content="#f5f6fb">
+<meta name="generator" content="Hungarian Dictionary fixed build 2026-11-27">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-title" content="Венгерский">
@@ -2348,13 +2349,13 @@ details summary { cursor: pointer; font-weight: 600; margin-top: 12px; }
    * 14. ИМПОРТ
    * ===================================================== */
   var FIELD_ALIASES = {
-    hu: ['hu', 'hungarian', 'magyar', 'word', 'венгерское слово', 'венгерское', 'слово'],
-    ru: ['ru', 'russian', 'translation', 'перевод', 'перевод на русский', 'русский'],
+    hu: ['hu', 'hungarian', 'hungarian word', 'magyar', 'magyar szo', 'word', 'word (hu)', 'венгерское слово', 'венгерское', 'слово', 'слово (hu)'],
+    ru: ['ru', 'russian', 'russian translation', 'translation', 'meaning', 'перевод', 'перевод на русский', 'русский'],
     tr: ['tr', 'transcription', 'транскрипция', 'произношение'],
     pos: ['pos', 'part', 'partofspeech', 'часть речи'],
     theme: ['theme', 'topic', 'group', 'category', 'тема', 'тематическая группа', 'группа', 'категория'],
     ex: ['ex', 'example', 'пример', 'живой пример'],
-    exRu: ['exru', 'example_ru', 'exampleru', 'example_translation', 'extranslation', 'перевод примера'],
+    exRu: ['exru', 'example_ru', 'exampleru', 'example_translation', 'extranslation', 'перевод примера', 'перевод предложения'],
     swatch: ['swatch', 'color', 'colour', 'цвет']
   };
   var ALIAS = {};
@@ -2369,10 +2370,52 @@ details summary { cursor: pointer; font-weight: 600; margin-top: 12px; }
   }
   function fromCells(c) { return { hu: c[0] || '', ru: c[1] || '', tr: c[2] || '', pos: c[3] || '', theme: c[4] || '', ex: c[5] || '', exRu: c[6] || '' }; }
 
+  // Извлекает первый сбалансированный JSON-массив/объект даже из ответа вида
+  // «Вот готовый список: ```json ... ```». Строки и экранированные кавычки учитываются.
+  function extractJsonBlock(source) {
+    var start = String(source || '').search(/[\[{]/);
+    if (start < 0) return '';
+    var stack = [], inString = false, escaped = false;
+    for (var i = start; i < source.length; i++) {
+      var ch = source.charAt(i);
+      if (inString) {
+        if (escaped) escaped = false;
+        else if (ch === '\\') escaped = true;
+        else if (ch === '"') inString = false;
+        continue;
+      }
+      if (ch === '"') { inString = true; continue; }
+      if (ch === '{') stack.push('}');
+      else if (ch === '[') stack.push(']');
+      else if (ch === '}' || ch === ']') {
+        if (!stack.length || stack.pop() !== ch) return '';
+        if (!stack.length) return source.slice(start, i + 1);
+      }
+    }
+    return '';
+  }
+
+  // CSV-поддержка: запятые внутри кавычек не делят ячейку, двойные кавычки экранируются.
+  function splitCsvLine(line) {
+    var cells = [], cell = '', quoted = false;
+    for (var i = 0; i < line.length; i++) {
+      var ch = line.charAt(i);
+      if (ch === '"') {
+        if (quoted && line.charAt(i + 1) === '"') { cell += '"'; i++; }
+        else quoted = !quoted;
+      } else if (ch === ',' && !quoted) {
+        cells.push(cleanCell(cell)); cell = '';
+      } else cell += ch;
+    }
+    cells.push(cleanCell(cell));
+    return cells;
+  }
+
   function parseImport(raw) {
     var out = { items: [], errors: [] };
-    var text = String(raw || '').replace(/^[ \t]*```[a-zA-Z]*[ \t]*$/gm, '').trim();
+    var text = String(raw || '').replace(/^\uFEFF/, '').trim();
     if (!text) return out;
+    text = text.replace(/^[ \t]*```[a-zA-Z]*[ \t]*$/gm, '').trim();
 
     function push(it, label) {
       var hu = cleanCell(it.hu), ru = cleanCell(it.ru);
@@ -2382,9 +2425,22 @@ details summary { cursor: pointer; font-weight: 600; margin-top: 12px; }
     }
 
     var first = text.charAt(0);
-    if (first === '[' || first === '{') {
-      var data;
-      try { data = JSON.parse(text); } catch (e) { out.errors.push('Не удалось разобрать JSON: ' + e.message); return out; }
+    var looksLikeJson = first === '[' || first === '{' || /```\s*json\b|\bjson\s*[:：]/i.test(String(raw || ''));
+    if (looksLikeJson) {
+      var data, jsonText = text, jsonError = null;
+      try { data = JSON.parse(jsonText); }
+      catch (e) {
+        jsonError = e;
+        var candidate = extractJsonBlock(text);
+        if (candidate) {
+          try { data = JSON.parse(candidate); jsonError = null; }
+          catch (e2) { jsonError = e2; }
+        }
+      }
+      if (jsonError || data == null) {
+        out.errors.push('Не удалось разобрать JSON: ' + (jsonError ? jsonError.message : 'не найден JSON-массив или объект'));
+        return out;
+      }
       var arr = Array.isArray(data) ? data : (data && Array.isArray(data.words)) ? data.words : (data && Array.isArray(data.items)) ? data.items : [data];
       arr.forEach(function (o, i) {
         var label = 'элемент ' + (i + 1);
@@ -2404,13 +2460,19 @@ details summary { cursor: pointer; font-weight: 600; margin-top: 12px; }
         if (l.charAt(0) === '|') cells.shift();
         if (l.charAt(l.length - 1) === '|') cells.pop();
         if (cells.every(function (c) { return c === '' || /^:?-{2,}:?$/.test(c); })) return;
-        if (/^(венгерск|magyar|hungarian)/i.test(cells[0] || '')) return;
+        var firstHeader = aliasKey(cells[0] || '');
+        if (ALIAS[firstHeader] === 'hu' || /^(венгерск|magyar|hungarian)/i.test(cells[0] || '')) return;
       } else {
         l = l.replace(/^(?:[-*•]|\d+[.)])\s+/, '');
         if (l.indexOf('\t') !== -1) cells = l.split('\t').map(cleanCell);
         else if (l.indexOf(';') !== -1) cells = l.split(';').map(cleanCell);
-        else { var m = l.match(/^(.+?)\s+[—–-]\s+(.+)$/); cells = m ? [cleanCell(m[1]), cleanCell(m[2])] : [cleanCell(l)]; }
+        else if (l.indexOf(',') !== -1 && (l.match(/,/g) || []).length >= 1) cells = splitCsvLine(l);
+        else { var m = l.match(/^(.+?)\s+[—–:-]\s+(.+)$/); cells = m ? [cleanCell(m[1]), cleanCell(m[2])] : [cleanCell(l)]; }
       }
+      var headerHu = aliasKey(cells[0] || '');
+      var headerRu = aliasKey(cells[1] || '');
+      if ((ALIAS[headerHu] === 'hu' && ALIAS[headerRu] === 'ru') ||
+          /^(венгерск|magyar|hungarian)/i.test(cells[0] || '')) return;
       push(fromCells(cells), label);
     });
     return out;
@@ -2469,7 +2531,7 @@ details summary { cursor: pointer; font-weight: 600; margin-top: 12px; }
     }
     showResult(html, (res.added || res.updated) ? (parsed.errors.length ? 'warn' : 'ok') : 'err');
     if ((res.added || res.updated) && !parsed.errors.length) $('#importText').value = '';
-    updateHeader();
+    renderActive();
   });
   $('#btnClearImport').addEventListener('click', function () { $('#importText').value = ''; $('#importResult').hidden = true; });
   $('#btnPickFile').addEventListener('click', function () { $('#filePicker').click(); });
@@ -2554,6 +2616,9 @@ details summary { cursor: pointer; font-weight: 600; margin-top: 12px; }
 
   function syncFetch(id, method, body) {
     var options = { method: method, headers: { 'Accept': 'application/json' } };
+    var controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    var timeout = setTimeout(function () { if (controller) controller.abort(); }, 18000);
+    if (controller) options.signal = controller.signal;
     if (body !== undefined) {
       options.headers['Content-Type'] = 'application/json';
       options.body = JSON.stringify(body);
@@ -2569,6 +2634,20 @@ details summary { cursor: pointer; font-weight: 600; margin-top: 12px; }
         }
         return { status: r.status, body: j };
       });
+    }).catch(function (err) {
+      if (err && err.name === 'AbortError') {
+        throw new Error('Cloudflare Worker не ответил за 18 секунд. Проверьте доступность Worker и интернет-соединение.');
+      }
+      if (err && (err.name === 'TypeError' || /failed to fetch|networkerror|load failed/i.test(err.message || ''))) {
+        throw new Error('Не удалось подключиться к Cloudflare Worker. Проверьте URL Worker, интернет и CORS-настройки Worker (GET, PUT и OPTIONS).');
+      }
+      throw err;
+    }).then(function (result) {
+      clearTimeout(timeout);
+      return result;
+    }, function (err) {
+      clearTimeout(timeout);
+      throw err;
     });
   }
 
